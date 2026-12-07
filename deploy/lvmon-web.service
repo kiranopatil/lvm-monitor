@@ -1,0 +1,20 @@
+[Unit]
+Description=LVM Watch web dashboard
+Documentation=file://@DIR@/README.md
+Wants=network-online.target
+After=network-online.target
+After=lvmon-check.service
+
+[Service]
+Type=simple
+User=@USER@
+Group=@USER@
+WorkingDirectory=@DIR@
+ExecStart=@PYTHON@ -m lvmon --config @DIR@/config.toml serve
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target

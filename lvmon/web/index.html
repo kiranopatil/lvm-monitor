@@ -1,0 +1,689 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LVM Watch</title>
+<style>
+  :root {
+    --bg: #080c17;
+    --bg-soft: #0e1424;
+    --card: #121a2c;
+    --card-2: #172138;
+    --border: #25314c;
+    --text: #e7ecf7;
+    --muted: #8b98b4;
+    --faint: #5c6880;
+    --accent: #5ba8ff;
+    --ok: #35d39a;
+    --warning: #f5b544;
+    --critical: #ff5f6d;
+    --missing: #b98cff;
+    --unknown: #7c8aa6;
+    --radius: 14px;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background:
+      radial-gradient(1100px 600px at 12% -10%, rgba(91,168,255,.13), transparent 60%),
+      radial-gradient(900px 500px at 95% 0%, rgba(53,211,154,.08), transparent 55%),
+      var(--bg);
+    color: var(--text);
+    font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    min-height: 100vh;
+  }
+  .wrap { max-width: 1400px; margin: 0 auto; padding: 26px 24px 48px; }
+  header.top {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 18px; flex-wrap: wrap; margin-bottom: 24px;
+  }
+  .brand { display: flex; align-items: center; gap: 14px; }
+  .logo {
+    width: 46px; height: 46px; border-radius: 13px;
+    background: linear-gradient(145deg, #1d3357, #0e1b31);
+    border: 1px solid #2d4a75;
+    display: grid; place-items: center;
+    box-shadow: 0 8px 24px rgba(0,0,0,.35), inset 0 1px 0 rgba(255,255,255,.06);
+  }
+  .brand h1 { margin: 0; font-size: 22px; letter-spacing: .2px; }
+  .brand p { margin: 2px 0 0; color: var(--muted); font-size: 12.5px; }
+  .top-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  button {
+    font: inherit; color: var(--text); cursor: pointer;
+    background: var(--card-2); border: 1px solid var(--border);
+    padding: 9px 15px; border-radius: 10px;
+    transition: border-color .15s, background .15s, transform .05s;
+  }
+  button:hover { border-color: #3b5680; background: #1b2942; }
+  button:active { transform: translateY(1px); }
+  button.primary {
+    background: linear-gradient(180deg, #2f6fbf, #235794);
+    border-color: #3b7fd4;
+  }
+  button.primary:hover { background: linear-gradient(180deg, #347dcc, #2760a4); }
+  button:disabled { opacity: .55; cursor: wait; }
+  .badge {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 11px; font-weight: 650; letter-spacing: .45px; text-transform: uppercase;
+    padding: 3px 9px; border-radius: 999px; border: 1px solid transparent;
+  }
+  .badge.demo { color: #9ec9ff; background: rgba(91,168,255,.12); border-color: rgba(91,168,255,.3); }
+  .badge.ok { color: var(--ok); background: rgba(53,211,154,.1); border-color: rgba(53,211,154,.28); }
+  .badge.warning { color: var(--warning); background: rgba(245,181,68,.1); border-color: rgba(245,181,68,.3); }
+  .badge.critical { color: var(--critical); background: rgba(255,95,109,.1); border-color: rgba(255,95,109,.32); }
+  .badge.missing { color: var(--missing); background: rgba(185,140,255,.1); border-color: rgba(185,140,255,.3); }
+  .badge.unknown { color: var(--unknown); background: rgba(124,138,166,.1); border-color: rgba(124,138,166,.3); }
+  .meta-line { color: var(--muted); font-size: 12.5px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); display: inline-block; }
+  .dot.live { background: var(--ok); box-shadow: 0 0 0 3px rgba(53,211,154,.12); }
+  .cards { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 14px; margin-bottom: 22px; }
+  .stat {
+    background: linear-gradient(180deg, rgba(255,255,255,.025), transparent), var(--card);
+    border: 1px solid var(--border); border-radius: var(--radius);
+    padding: 16px 18px; position: relative; overflow: hidden;
+  }
+  .stat::after {
+    content: ""; position: absolute; inset: 0 auto 0 0; width: 3px;
+    background: var(--accent); opacity: .7;
+  }
+  .stat.crit::after { background: var(--critical); }
+  .stat.warn::after { background: var(--warning); }
+  .stat.good::after { background: var(--ok); }
+  .stat .value { font-size: 30px; font-weight: 700; letter-spacing: -.5px; line-height: 1.15; }
+  .stat .label { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .7px; margin-top: 4px; }
+  .stat .sub { color: var(--faint); font-size: 11.5px; margin-top: 5px; }
+  .layout { display: grid; grid-template-columns: minmax(0, 2.1fr) minmax(300px, 1fr); gap: 18px; align-items: start; }
+  .section-title { display: flex; align-items: baseline; justify-content: space-between; margin: 0 0 10px 2px; }
+  .section-title h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 1px; color: var(--muted); margin: 0; }
+  .hosts { display: grid; gap: 16px; }
+  .host {
+    background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
+    overflow-x: auto; overflow-y: hidden;
+  }
+  .host table { min-width: 680px; }
+  th:nth-child(1) { width: 25%; }
+  th:nth-child(2) { width: 10%; }
+  th:nth-child(3) { width: 22%; }
+  th:nth-child(4) { width: 29%; }
+  th:nth-child(5) { width: 14%; }
+  .host-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 14px 18px; border-bottom: 1px solid var(--border);
+    background: linear-gradient(180deg, rgba(255,255,255,.02), transparent);
+    flex-wrap: wrap;
+  }
+  .host-name { display: flex; align-items: center; gap: 10px; font-weight: 650; font-size: 15px; }
+  .host-target { color: var(--faint); font-size: 12px; font-weight: 400; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .host-right { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12px; }
+  .host-error {
+    padding: 12px 18px; color: #ffb3ba; background: rgba(255,95,109,.07);
+    border-bottom: 1px solid rgba(255,95,109,.2); font-size: 13px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap;
+  }
+  table { width: 100%; border-collapse: collapse; }
+  th {
+    text-align: left; font-size: 10.5px; letter-spacing: .8px; text-transform: uppercase;
+    color: var(--faint); font-weight: 650; padding: 10px 18px; border-bottom: 1px solid rgba(37,49,76,.7);
+  }
+  td { padding: 11px 18px; border-bottom: 1px solid rgba(37,49,76,.48); vertical-align: middle; }
+  tr:last-child td { border-bottom: none; }
+  tr.row:hover td { background: rgba(255,255,255,.018); }
+  .vol-name { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
+  .vol-sub { color: var(--faint); font-size: 11.5px; margin-top: 3px; max-width: 420px; }
+  .kind {
+    font-size: 10px; letter-spacing: .5px; text-transform: uppercase;
+    color: #9fb3d9; background: rgba(91,168,255,.08); border: 1px solid rgba(91,168,255,.18);
+    padding: 2px 7px; border-radius: 6px; white-space: nowrap;
+  }
+  .kind.thin-pool, .kind.snapshot { color: #d7b3ff; background: rgba(185,140,255,.08); border-color: rgba(185,140,255,.2); }
+  .mount { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: #b9c6df; }
+  .muted { color: var(--faint); }
+  .bar-wrap { min-width: 150px; }
+  .bar-top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 5px; }
+  .bar-pct { font-weight: 650; font-size: 13px; }
+  .bar-size { color: var(--faint); font-size: 11px; }
+  .bar { height: 7px; background: #0a1120; border-radius: 99px; overflow: hidden; border: 1px solid rgba(37,49,76,.7); }
+  .bar > span { display: block; height: 100%; border-radius: 99px; backdrop-filter: blur(2px); }
+  .bar.ok > span { background: linear-gradient(90deg, #239b75, var(--ok)); }
+  .bar.warning > span { background: linear-gradient(90deg, #c98a1f, var(--warning)); }
+  .bar.critical > span { background: linear-gradient(90deg, #c33a4b, var(--critical)); }
+  .bar.missing > span { background: linear-gradient(90deg, #7d55b8, var(--missing)); }
+  .bar.unknown > span { background: var(--unknown); }
+  .bar.secondary { height: 4px; margin-top: 5px; }
+  .usage-cell { min-width: 210px; }
+  .side {
+    background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
+    overflow: hidden; position: sticky; top: 20px;
+  }
+  .side-head { padding: 14px 18px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; }
+  .side-head h2 { margin: 0; font-size: 13px; text-transform: uppercase; letter-spacing: 1px; color: var(--muted); }
+  .events { max-height: 690px; overflow: auto; }
+  .event { padding: 12px 18px; border-bottom: 1px solid rgba(37,49,76,.5); }
+  .event:last-child { border-bottom: none; }
+  .event-top { display: flex; justify-content: space-between; gap: 10px; align-items: center; }
+  .event-title { font-size: 12.5px; font-weight: 600; }
+  .event-title .host { color: #cfe0ff; }
+  .event-time { color: var(--faint); font-size: 11px; white-space: nowrap; }
+  .event-summary { color: var(--muted); font-size: 12px; margin-top: 4px; }
+  .event-delivery { color: var(--faint); font-size: 10.5px; margin-top: 5px; letter-spacing: .3px; }
+  .empty {
+    background: var(--card); border: 1px dashed #31405f; border-radius: var(--radius);
+    padding: 44px 30px; text-align: center; color: var(--muted);
+  }
+  .empty h2 { color: var(--text); margin: 0 0 8px; font-size: 18px; }
+  .empty code, .cmd {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px;
+    background: #0a1120; border: 1px solid var(--border); border-radius: 7px;
+    padding: 2px 6px; color: #a8c6f5;
+  }
+  .empty .cmds { margin-top: 18px; display: flex; flex-direction: column; gap: 8px; align-items: center; }
+  footer { margin-top: 26px; color: var(--faint); font-size: 11.5px; display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  .toast {
+    position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%) translateY(16px);
+    background: #17233a; border: 1px solid #35507a; color: var(--text);
+    padding: 10px 16px; border-radius: 10px; font-size: 13px;
+    box-shadow: 0 14px 40px rgba(0,0,0,.5); opacity: 0; pointer-events: none;
+    transition: opacity .2s, transform .2s; z-index: 20; max-width: 90vw;
+  }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+  .toast.error { border-color: #7d2e38; background: #2a1620; }
+  .spin { display: inline-block; width: 12px; height: 12px; border: 2px solid rgba(255,255,255,.25); border-top-color: #fff; border-radius: 50%; animation: spin .7s linear infinite; margin-right: 7px; vertical-align: -2px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (max-width: 1100px) {
+    .layout { grid-template-columns: 1fr; }
+    .side { position: static; }
+    .events { max-height: 420px; }
+  }
+  @media (max-width: 720px) {
+    .wrap { padding: 18px 14px 32px; }
+    .cards { grid-template-columns: repeat(2, minmax(0,1fr)); }
+    .hide-sm { display: none; }
+    td, th { padding-left: 12px; padding-right: 12px; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div class="brand">
+      <div class="logo" aria-hidden="true">
+        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#7fb7ff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+          <ellipse cx="12" cy="5.5" rx="7.5" ry="3"></ellipse>
+          <path d="M4.5 5.5v6c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3v-6"></path>
+          <path d="M4.5 11.5v6c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3v-6"></path>
+        </svg>
+      </div>
+      <div>
+        <h1>LVM Watch</h1>
+        <p>LVM volume detection &amp; disk usage alerts</p>
+      </div>
+    </div>
+    <div class="top-actions">
+      <span id="demo-badge" class="badge demo" hidden>Demo data</span>
+      <div class="meta-line" id="last-check"><span class="dot"></span> loading…</div>
+      <button id="refresh-btn" type="button">Refresh</button>
+      <button id="check-btn" class="primary" type="button">Run check</button>
+    </div>
+  </header>
+
+  <section class="cards" aria-label="Summary">
+    <div class="stat good">
+      <div class="value" id="stat-hosts">–</div>
+      <div class="label">Hosts online</div>
+      <div class="sub" id="stat-hosts-sub">&nbsp;</div>
+    </div>
+    <div class="stat">
+      <div class="value" id="stat-volumes">–</div>
+      <div class="label">Volumes tracked</div>
+      <div class="sub" id="stat-volumes-sub">&nbsp;</div>
+    </div>
+    <div class="stat crit">
+      <div class="value" id="stat-critical">–</div>
+      <div class="label">Critical</div>
+      <div class="sub" id="stat-critical-sub">&nbsp;</div>
+    </div>
+    <div class="stat warn">
+      <div class="value" id="stat-warning">–</div>
+      <div class="label">Warnings</div>
+      <div class="sub" id="stat-warning-sub">&nbsp;</div>
+    </div>
+  </section>
+
+  <div class="layout">
+    <main>
+      <div class="section-title">
+        <h2>Volumes</h2>
+        <span class="meta-line" id="thresholds"></span>
+      </div>
+      <div class="hosts" id="hosts"></div>
+    </main>
+
+    <aside class="side">
+      <div class="side-head">
+        <h2>Alert history</h2>
+        <span class="meta-line" id="history-count"></span>
+      </div>
+      <div class="events" id="history"></div>
+    </aside>
+  </div>
+
+  <footer>
+    <span id="footer-left">LVM Watch</span>
+    <span id="footer-right"></span>
+  </footer>
+</div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+  window.__LVMON_BOOTSTRAP__ = "__LVMON_BOOTSTRAP__";
+</script>
+<script>
+(function () {
+  "use strict";
+
+  const REFRESH_MS = 30000;
+  let meta = {};
+  let loading = false;
+
+  function showFatal(error) {
+    const node = document.getElementById("hosts");
+    if (!node) return;
+    node.replaceChildren();
+    const box = el("div", "empty");
+    box.append(el("h2", null, "Dashboard script error"));
+    box.append(el("p", null, error && error.message ? error.message : String(error)));
+    if (error && error.stack) {
+      const pre = el("pre", "vol-sub", error.stack);
+      pre.style.textAlign = "left";
+      pre.style.overflow = "auto";
+      box.append(pre);
+    }
+    node.append(box);
+  }
+
+  window.addEventListener("error", function (event) {
+    if (!document.getElementById("hosts").children.length) showFatal(event.error || event.message);
+  });
+
+  const STATUS_RANK = { ok: 0, unknown: 0, warning: 1, missing: 1, critical: 2 };
+
+  function $(id) { return document.getElementById(id); }
+
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined && text !== null) node.textContent = text;
+    return node;
+  }
+
+  function fmtBytes(value) {
+    if (value === null || value === undefined || Number.isNaN(Number(value))) return "—";
+    let size = Number(value);
+    const units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
+    let index = 0;
+    while (Math.abs(size) >= 1024 && index < units.length - 1) { size /= 1024; index++; }
+    return (index === 0 ? size.toFixed(0) : size.toFixed(1)) + " " + units[index];
+  }
+
+  function relTime(iso) {
+    if (!iso) return "never";
+    const then = new Date(iso).getTime();
+    if (Number.isNaN(then)) return "unknown";
+    const seconds = Math.max(0, Math.round((Date.now() - then) / 1000));
+    if (seconds < 45) return "just now";
+    if (seconds < 3600) return Math.round(seconds / 60) + "m ago";
+    if (seconds < 86400) return Math.round(seconds / 3600) + "h ago";
+    return Math.round(seconds / 86400) + "d ago";
+  }
+
+  function fullTime(iso) {
+    if (!iso) return "";
+    const d = new Date(iso);
+    return Number.isNaN(d.getTime()) ? iso : d.toLocaleString();
+  }
+
+  function statusOf(host) {
+    if (!host.ok) return "critical";
+    return host.status || "ok";
+  }
+
+  function statusLabel(value) {
+    return ({ ok: "OK", warning: "Warning", critical: "Critical", missing: "Missing", unknown: "Unknown" })[value] || value;
+  }
+
+  function badge(status, text) {
+    return el("span", "badge " + (status || "unknown"), text || statusLabel(status));
+  }
+
+  function barClass(percent, status) {
+    if (status === "missing") return "missing";
+    if (status === "unknown") return "unknown";
+    if (percent === null || percent === undefined) return "unknown";
+    if (percent >= (meta.critical || 90)) return "critical";
+    if (percent >= (meta.warning || 80)) return "warning";
+    return "ok";
+  }
+
+  function usageBar(percent, label, sizeText, status) {
+    const wrap = el("div", "bar-wrap");
+    const top = el("div", "bar-top");
+    const pct = el("span", "bar-pct", percent === null || percent === undefined ? "—" : Number(percent).toFixed(1) + "%");
+    if (status === "critical") pct.style.color = "var(--critical)";
+    else if (status === "warning") pct.style.color = "var(--warning)";
+    top.append(pct);
+    if (label) top.append(el("span", "bar-size", label));
+    const track = el("div", "bar " + barClass(percent, status));
+    const fill = el("span");
+    fill.style.width = Math.max(0, Math.min(100, Number(percent) || 0)) + "%";
+    track.append(fill);
+    wrap.append(top, track);
+    if (sizeText) wrap.append(el("div", "bar-size", sizeText));
+    return wrap;
+  }
+
+  function volumeStatus(volume) {
+    if (volume.missing) return "missing";
+    return volume.status || "unknown";
+  }
+
+  function makeVolumeRow(volume) {
+    const row = el("tr", "row");
+    const status = volumeStatus(volume);
+
+    const nameCell = el("td");
+    nameCell.append(el("div", "vol-name", volume.key));
+    if (volume.reasons && volume.reasons.length) {
+      nameCell.append(el("div", "vol-sub", volume.reasons[0]));
+    } else if (volume.note && volume.note !== "not mounted") {
+      nameCell.append(el("div", "vol-sub", volume.note));
+    }
+    row.append(nameCell);
+
+    const kindCell = el("td");
+    kindCell.append(el("span", "kind " + (volume.kind || ""), volume.kind || "lv"));
+    row.append(kindCell);
+
+    const mountCell = el("td");
+    if (volume.mountpoint) {
+      mountCell.append(el("span", "mount", volume.mountpoint));
+      if (volume.fstype) mountCell.append(el("div", "vol-sub", volume.fstype));
+    } else {
+      mountCell.append(el("span", "muted", volume.missing ? "gone" : "not mounted"));
+    }
+    row.append(mountCell);
+
+    const usageCell = el("td", "usage-cell");
+    if (volume.missing) {
+      usageCell.append(el("span", "muted", "volume no longer present"));
+    } else if (volume.kind === "thin-pool") {
+      usageCell.append(usageBar(volume.data_percent, "data", "metadata " + (volume.metadata_percent === null || volume.metadata_percent === undefined ? "—" : Number(volume.metadata_percent).toFixed(1) + "%"), status));
+    } else if (volume.use_percent !== null && volume.use_percent !== undefined) {
+      usageCell.append(usageBar(
+        volume.use_percent,
+        null,
+        fmtBytes(volume.fs_used) + " of " + fmtBytes(volume.fs_total) + (volume.fs_avail !== null && volume.fs_avail !== undefined ? " · " + fmtBytes(volume.fs_avail) + " free" : ""),
+        status
+      ));
+    } else if (volume.kind === "snapshot" && volume.data_percent !== null) {
+      usageCell.append(usageBar(volume.data_percent, "COW", null, status));
+    } else {
+      usageCell.append(el("span", "muted", "not mounted"));
+    }
+    row.append(usageCell);
+
+    const statusCell = el("td");
+    statusCell.append(badge(status));
+    row.append(statusCell);
+
+    return row;
+  }
+
+  function hostCard(host) {
+    const card = el("section", "host");
+    const head = el("div", "host-head");
+    const left = el("div");
+    const nameLine = el("div", "host-name");
+    const dot = el("span", "dot" + (host.ok ? " live" : ""));
+    if (!host.ok) dot.style.background = "var(--critical)";
+    nameLine.append(dot, el("span", null, host.name));
+    nameLine.append(el("span", "host-target hide-sm", host.target || ""));
+    left.append(nameLine);
+    if (!host.ok) {
+      left.append(el("div", "vol-sub", "unreachable"));
+    } else if (!host.lvm_detected) {
+      left.append(el("div", "vol-sub", host.note || "no LVM volumes detected"));
+    }
+    head.append(left);
+
+    const right = el("div", "host-right");
+    const volumes = Object.values(host.volumes || {});
+    const counts = { ok: 0, warning: 0, critical: 0, unknown: 0 };
+    volumes.forEach(function (v) {
+      const s = volumeStatus(v);
+      if (s === "missing") counts.warning++;
+      else if (counts[s] !== undefined) counts[s]++;
+    });
+    if (!host.ok) {
+      right.append(badge("critical", "offline"));
+    } else {
+      right.append(badge(host.status || "ok", statusLabel(host.status || "ok") + " · " + volumes.length + " volumes"));
+    }
+    right.append(el("span", "hide-sm", relTime(host.checked_at)));
+    head.append(right);
+    card.append(head);
+
+    if (host.error) {
+      card.append(el("div", "host-error", host.error));
+    }
+
+    if (!volumes.length) {
+      const empty = el("div", "vol-sub");
+      empty.style.padding = "14px 18px";
+      empty.textContent = host.ok ? (host.note || "No LVM volumes found on this host.") : "Last known volumes are shown when the host is reachable.";
+      card.append(empty);
+      return card;
+    }
+
+    const table = el("table");
+    const thead = el("thead");
+    const headRow = el("tr");
+    ["Volume", "Type", "Mount", "Usage", "Status"].forEach(function (label) {
+      headRow.append(el("th", null, label));
+    });
+    thead.append(headRow);
+    table.append(thead);
+    const tbody = el("tbody");
+    volumes
+      .sort(function (a, b) { return a.key.localeCompare(b.key); })
+      .forEach(function (volume) { tbody.append(makeVolumeRow(volume)); });
+    table.append(tbody);
+    card.append(table);
+    return card;
+  }
+
+  function renderHosts(state) {
+    const container = $("hosts");
+    container.replaceChildren();
+    const hosts = Object.values(state.hosts || {}).sort(function (a, b) { return a.name.localeCompare(b.name); });
+
+    if (!hosts.length) {
+      const empty = el("div", "empty");
+      empty.append(el("h2", null, "No hosts configured yet"));
+      empty.append(el("p", null, "Add hosts to your inventory, then run a check."));
+      const cmds = el("div", "cmds");
+      [["lvmon detect", "see local LVM volumes"], ["lvmon check", "collect, evaluate and alert"], ["lvmon serve", "open this dashboard"]].forEach(function (pair) {
+        const line = el("div");
+        line.append(el("code", "cmd", pair[0]), document.createTextNode("  " + pair[1]));
+        cmds.append(line);
+      });
+      empty.append(cmds);
+      container.append(empty);
+      return;
+    }
+    hosts.forEach(function (host) { container.append(hostCard(host)); });
+  }
+
+  function renderSummary(state) {
+    const hosts = Object.values(state.hosts || {});
+    const volumes = [];
+    hosts.forEach(function (host) { volumes.push.apply(volumes, Object.values(host.volumes || {})); });
+    const online = hosts.filter(function (host) { return host.ok; }).length;
+    const critical = volumes.filter(function (v) { return volumeStatus(v) === "critical"; }).length;
+    const warning = volumes.filter(function (v) { const s = volumeStatus(v); return s === "warning" || s === "missing"; }).length;
+    const monitored = volumes.filter(function (v) { return v.monitored; }).length;
+
+    $("stat-hosts").textContent = online + "/" + hosts.length;
+    $("stat-hosts-sub").textContent = hosts.length ? (hosts.length - online) + " offline" : "no hosts yet";
+    $("stat-volumes").textContent = volumes.length;
+    $("stat-volumes-sub").textContent = monitored + " with usage data";
+    $("stat-critical").textContent = critical;
+    $("stat-critical-sub").textContent = critical ? "needs attention" : "all clear";
+    $("stat-warning").textContent = warning;
+    $("stat-warning-sub").textContent = warning ? "thresholds approached" : "nothing pending";
+  }
+
+  function renderHistory(state) {
+    const container = $("history");
+    container.replaceChildren();
+    const history = (state.history || []).slice().sort(function (a, b) { return (b.epoch || 0) - (a.epoch || 0); });
+    $("history-count").textContent = history.length ? history.length + " events" : "";
+    if (!history.length) {
+      const empty = el("div", "empty");
+      empty.style.border = "none";
+      empty.style.background = "transparent";
+      empty.textContent = "No alerts yet. Recoveries and threshold breaches will appear here.";
+      container.append(empty);
+      return;
+    }
+    history.slice(0, 50).forEach(function (event) {
+      const item = el("div", "event");
+      const top = el("div", "event-top");
+      const title = el("div", "event-title");
+      const sev = event.severity || "warning";
+      title.append(badge(sev, sev === "ok" ? "Recovered" : statusLabel(sev)));
+      title.append(document.createTextNode(" "));
+      title.append(el("span", "host", event.host || "?"));
+      if (event.volume) title.append(document.createTextNode(" · " + event.volume));
+      top.append(title);
+      const time = el("span", "event-time", relTime(event.time));
+      time.title = fullTime(event.time);
+      top.append(time);
+      item.append(top);
+      if (event.summary) item.append(el("div", "event-summary", event.summary));
+      if (event.delivery) {
+        const parts = [];
+        if (event.delivery.email && event.delivery.email !== "disabled") parts.push("email " + (event.delivery.email === "sent" ? "✓" : "✗"));
+        if (event.delivery.webhook && event.delivery.webhook !== "disabled") parts.push("webhook " + (event.delivery.webhook.indexOf("sent") === 0 ? "✓" : "✗"));
+        if (parts.length) item.append(el("div", "event-delivery", parts.join(" · ")));
+      }
+      container.append(item);
+    });
+  }
+
+  function renderMeta(state) {
+    const demo = !!(state.demo || meta.demo);
+    $("demo-badge").hidden = !demo;
+    const last = state.last_check;
+    const line = $("last-check");
+    line.replaceChildren();
+    const dot = el("span", "dot" + (last ? " live" : ""));
+    line.append(dot, document.createTextNode(last ? "checked " + relTime(last) : "no check yet"));
+    line.title = last ? fullTime(last) : "";
+
+    $("thresholds").textContent = "warn " + (meta.warning || 80) + "% · crit " + (meta.critical || 90) + "%";
+    $("footer-left").textContent = "LVM Watch · checks LVM thin pools, snapshots and mounted filesystems";
+    $("footer-right").textContent = state.generated_at ? "state generated " + fullTime(state.generated_at) : "";
+    document.title = demo ? "LVM Watch (demo)" : "LVM Watch";
+  }
+
+  function render(state) {
+    renderMeta(state);
+    renderSummary(state);
+    renderHosts(state);
+    renderHistory(state);
+  }
+
+  function toast(message, isError) {
+    const node = $("toast");
+    node.textContent = message;
+    node.className = "toast show" + (isError ? " error" : "");
+    clearTimeout(toast._timer);
+    toast._timer = setTimeout(function () { node.className = "toast"; }, 4200);
+  }
+
+  function setBusy(busy) {
+    const btn = $("check-btn");
+    btn.disabled = busy;
+    btn.replaceChildren();
+    if (busy) {
+      const spinner = el("span", "spin");
+      btn.append(spinner, document.createTextNode("Checking…"));
+    } else {
+      btn.textContent = "Run check";
+    }
+  }
+
+  async function loadState(showErrors) {
+    if (loading) return;
+    loading = true;
+    try {
+      const response = await fetch("api/state", { cache: "no-store" });
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      const payload = await response.json();
+      meta = payload.meta || {};
+      render(payload.state || {});
+    } catch (err) {
+      if (showErrors) toast("Could not load state: " + err.message, true);
+      $("last-check").textContent = "cannot reach lvmon server";
+    } finally {
+      loading = false;
+    }
+  }
+
+  async function runCheck() {
+    setBusy(true);
+    try {
+      const response = await fetch("api/check", { method: "POST", cache: "no-store" });
+      const payload = await response.json().catch(function () { return {}; });
+      if (response.status === 409) {
+        toast("A check is already running.", true);
+      } else if (!response.ok) {
+        toast(payload.error || ("Check failed: HTTP " + response.status), true);
+      } else {
+        meta = payload.meta || meta;
+        if (payload.state) render(payload.state);
+        const events = payload.events || 0;
+        if (payload.message) {
+          toast(payload.message);
+        } else {
+          toast(events ? "Check complete · " + events + " alert event(s)." : "Check complete · everything looks good.");
+        }
+      }
+    } catch (err) {
+      toast("Check failed: " + err.message, true);
+    } finally {
+      setBusy(false);
+      loadState(false);
+    }
+  }
+
+  $("refresh-btn").addEventListener("click", function () { loadState(true); });
+  $("check-btn").addEventListener("click", runCheck);
+
+  const boot = window.__LVMON_BOOTSTRAP__;
+  if (boot && typeof boot === "object" && boot.state) {
+    try {
+      meta = boot.meta || {};
+      render(boot.state);
+    } catch (error) {
+      showFatal(error);
+    }
+  }
+  loadState(true);
+  setInterval(function () { loadState(false); }, REFRESH_MS);
+})();
+</script>
+</body>
+</html>

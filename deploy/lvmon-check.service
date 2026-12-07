@@ -1,0 +1,14 @@
+[Unit]
+Description=LVM Watch disk usage check
+Documentation=file://@DIR@/README.md
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=@USER@
+Group=@USER@
+WorkingDirectory=@DIR@
+ExecStart=@PYTHON@ -m lvmon --config @DIR@/config.toml check --quiet
+Nice=10
+TimeoutStartSec=300

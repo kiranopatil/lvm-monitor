@@ -1,0 +1,81 @@
+# LVM Watch configuration
+#
+# Run `lvmon init` to create this file, then edit it.
+# Paths are relative to the directory containing this file unless absolute.
+
+[monitor]
+# Filesystem usage thresholds, in percent.
+warning_percent = 80
+critical_percent = 90
+
+# Thin pools can fill up even when the filesystem looks fine.
+thin_pool_warning_percent = 80
+thin_pool_critical_percent = 90
+
+# Snapshot copy-on-write space (old-style snapshots).
+snapshot_warning_percent = 80
+snapshot_critical_percent = 90
+
+# Re-send a reminder if an alert is still active after this many minutes.
+renotify_minutes = 360
+
+# Alert when a previously seen LVM volume disappears.
+alert_on_missing = true
+
+# Check the machine running lvmon in addition to the inventory.
+include_local = true
+
+# Also monitor mounted filesystems that are not on LVM.
+include_non_lvm = false
+
+# Hosts file: "<name> <ssh-target> [sudo]" per line.
+inventory = "hosts.txt"
+state_file = "state.json"
+log_file = "lvmon.log"
+
+# Parallel SSH connections and timeouts (seconds).
+parallel = 8
+command_timeout = 30
+connect_timeout = 10
+history_size = 200
+
+[ssh]
+# Extra arguments appended to every ssh command, for example:
+# extra_options = ["-i", "/home/admin/.ssh/id_ed25519"]
+extra_options = []
+
+# Per-volume threshold overrides. Use "vg/lv" or "host/vg/lv".
+# [overrides."vg0/root"]
+# warning_percent = 75
+# critical_percent = 85
+
+[email]
+enabled = false
+host = "smtp.example.com"
+port = 587
+starttls = true
+ssl = false
+from = "lvmon@example.com"
+to = ["admin@example.com"]
+username = "lvmon@example.com"
+# Prefer an environment variable over storing the password in this file.
+password_env = "LVMON_SMTP_PASSWORD"
+# password = "only-if-you-must"
+timeout = 15
+
+[webhook]
+enabled = false
+url = "https://ntfy.sh/your-topic"
+# generic | slack | discord | ntfy
+format = "generic"
+timeout = 10
+
+[webhook.headers]
+# Authorization = "Bearer your-token"
+
+[web]
+host = "127.0.0.1"
+port = 8787
+# Run an internal check every N seconds while the dashboard is up.
+# 0 means rely on the systemd timer / manual checks.
+interval = 0

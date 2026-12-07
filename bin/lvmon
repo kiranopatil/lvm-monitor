@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Wrapper so `lvmon` works from a git checkout without installation.
+set -euo pipefail
+
+SOURCE="${BASH_SOURCE[0]}"
+while [[ -L "$SOURCE" ]]; do
+  TARGET="$(readlink "$SOURCE")"
+  if [[ "$TARGET" == /* ]]; then
+    SOURCE="$TARGET"
+  else
+    SOURCE="$(dirname -- "$SOURCE")/$TARGET"
+  fi
+done
+DIR="$(cd -- "$(dirname -- "$SOURCE")/.." && pwd)"
+
+CONF="${LVMON_CONFIG:-$DIR/config.toml}"
+ARGS=()
+if [[ -f "$CONF" ]]; then
+  ARGS=(--config "$CONF")
+fi
+
+exec env PYTHONPATH="$DIR${PYTHONPATH:+:$PYTHONPATH}" python3 -m lvmon "${ARGS[@]}" "$@"

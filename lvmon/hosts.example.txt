@@ -1,0 +1,15 @@
+# LVM Watch inventory
+#
+# One host per line:
+#   <name> <ssh-target> [sudo]
+#
+# - `local` checks the machine running lvmon itself.
+# - Add `sudo` if the SSH user cannot read LVM metadata.
+# - Append :port to the target for a non-standard SSH port.
+# - Lines starting with # are ignored.
+
+local local
+
+# nas  admin@192.168.1.20
+# db   admin@db.example.lan sudo
+# pi   admin@192.168.1.10:2222

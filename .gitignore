@@ -1,0 +1,17 @@
+# Local configuration and runtime data
+config.toml
+hosts.txt
+state.json
+state.json.corrupt-*
+lvmon.log
+lvmon.log.*
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Editors / OS
+.DS_Store
+*.swp
