@@ -3,6 +3,8 @@ config.toml
 hosts.txt
 state.json
 state.json.corrupt-*
+state.json.lock
+*.lock
 lvmon.log
 lvmon.log.*
 

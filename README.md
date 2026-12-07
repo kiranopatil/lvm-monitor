@@ -38,7 +38,10 @@ nas (admin@192.168.1.20) - Debian GNU/Linux 13 (trixie)
 - **Channels** - email (SMTP), generic JSON webhook, Slack, Discord and ntfy.
 - **CLI + dashboard** - `detect`, `check`, `status`, `serve` (a small web UI),
   and Nagios-style exit codes for scripts.
-- **Single file state** - JSON state file plus a rotating log. No database.
+- **Single file state** - JSON state plus a rotating log, bounded history and a
+  cross-process lock. No database.
+- **Bounded concurrency** - parallel SSH collection, parallel notification
+  delivery, retries/timeouts, gzip and paginated dashboard APIs.
 - **No pip dependencies** - Python 3.11+ standard library only.
 
 ## Requirements
@@ -115,6 +118,13 @@ The full annotated file is `lvmon/config.example.toml`. The important keys:
 | `monitor.parallel` | `8` | Concurrent SSH collections |
 | `monitor.command_timeout` | `30` | Per-host collector timeout (seconds) |
 | `monitor.connect_timeout` | `10` | SSH connect timeout (seconds) |
+| `monitor.history_size` | `200` | Maximum alert events kept in state |
+| `monitor.lock_timeout` | `10` | Seconds to wait for the state lock |
+| `monitor.notify_workers` | `4` | Parallel email/webhook deliveries |
+| `ssh.multiplex` | `false` | Reuse SSH connections with ControlMaster |
+| `ssh.control_persist` | `60` | SSH multiplex idle lifetime (seconds) |
+| `web.refresh_seconds` | `30` | Browser refresh interval |
+| `web.min_check_interval` | `10` | Minimum seconds between manual checks (`0` disables) |
 
 Per-volume overrides are supported with either `vg/lv` or `host/vg/lv` keys:
 
@@ -128,6 +138,33 @@ warning_percent = 70
 critical_percent = 80
 ```
 
+### Performance and concurrency
+
+The check pipeline is designed for small fleets without adding a database:
+
+- A cross-process `flock` on `state.json.lock` covers the whole read, collect,
+  evaluate, notify and save cycle. A timer, the dashboard scheduler and a
+  manual check cannot overwrite each other. `lock_timeout = 0` fails fast.
+- SSH collection uses a bounded thread pool (`monitor.parallel`); email and
+  webhooks use a separate bounded pool (`monitor.notify_workers`).
+- Webhooks and SMTP have short timeouts plus optional exponential-backoff
+  retries (`retries`, `retry_backoff`).
+- Alert history is capped at `monitor.history_size`, and the dashboard API
+  paginates it so large states are not sent on every refresh.
+- The dashboard reads `index.html` once at startup, caches the parsed state
+  until the file changes, and gzips JSON/HTML responses when the client
+  accepts it.
+- Manual checks run in a background worker; the HTTP request returns `202`
+  immediately and the UI polls `/api/check`.
+- `state.metrics` records collection, evaluation, notification and save
+  timings for each check; per-host durations are in each report.
+
+Deliberately deferred for now: splitting state into multiple files/SQLite and
+building dashboard indexes. With history capped at `history_size` and payloads
+paginated, those add migration and consistency cost without a measurable win
+on typical homelab fleets. The collector still gathers LVM and mount data in a
+single SSH round trip to avoid extra connection latency.
+
 ### Email
 
 ```toml
@@ -140,10 +177,14 @@ from = "lvmon@example.com"
 to = ["admin@example.com"]
 username = "lvmon@example.com"
 password_env = "LVMON_SMTP_PASSWORD"
+timeout = 15
+retries = 1
+retry_backoff = 1.0
 ```
 
 Prefer `password_env` over putting a password in the file. The config is
-created with mode `0600`.
+created with mode `0600`. Delivery retries use exponential backoff and short
+timeouts so a slow SMTP server cannot stall the whole check.
 
 ### Webhook
 
@@ -152,6 +193,9 @@ created with mode `0600`.
 enabled = true
 url = "https://ntfy.sh/my-lvm-topic"
 format = "ntfy"          # generic | slack | discord | ntfy
+timeout = 10
+retries = 2
+retry_backoff = 0.5
 ```
 
 A generic payload looks like:
@@ -210,13 +254,18 @@ a new alert immediately, and returning to normal sends a recovery.
 It shows host health, every detected volume with a usage bar, thin-pool
 data/metadata, missing volumes, and the alert history.
 
-- `GET /api/state` - current state plus thresholds
-- `POST /api/check` - run a check now (409 if one is already running)
+- `GET /api/state?limit=N&offset=N` - current state plus thresholds
+- `GET /api/history?limit=N&offset=N` - paginated alert history (`offset`
+  counts back from the newest event)
+- `POST /api/check` - start a check in the background (`202`); returns `409`
+  if one is already running and `429` when the manual-check rate limit is hit
+- `GET /api/check` - status of the current/last check
 - `GET /api/health` - liveness probe
 
-The page auto-refreshes every 30 seconds. The dashboard has no authentication,
-so keep the default localhost binding or put it behind an SSH tunnel / reverse
-proxy. To bind elsewhere:
+The page auto-refreshes every `web.refresh_seconds` (default 30) independently
+of the collection interval. The dashboard has no authentication, so keep the
+default localhost binding or put it behind an SSH tunnel / reverse proxy. To
+bind elsewhere:
 
 ```bash
 ./bin/lvmon serve --host 0.0.0.0 --port 8787
@@ -308,10 +357,11 @@ Exit codes for `check`:
 - `0` - all monitored volumes OK
 - `1` - at least one warning
 - `2` - critical condition, unreachable host, or configuration error
+- `3` - another check is already running (the state lock was busy)
 
-`check --json` prints hosts, volumes, events and the summary, and is suitable
-for a cron/automation job. Logging always goes to stderr, so stdout stays
-machine-readable.
+`check --json` prints hosts, volumes, events, metrics and the summary, and is
+suitable for a cron/automation job. Logging always goes to stderr, so stdout
+stays machine-readable.
 
 ## How remote collection works
 
@@ -320,6 +370,7 @@ Each host receives one POSIX shell script over SSH stdin. The script runs
 their output with markers. This means:
 
 - one SSH round trip per host per check;
+- optional `ssh.multiplex` reuses connections between frequent checks;
 - no agent to install on remote machines;
 - warnings printed by LVM do not corrupt the JSON parsing;
 - older LVM versions fall back from JSON reports to separator output.
@@ -343,7 +394,7 @@ check so they are visible.
 ## Development
 
 ```bash
-python3 -m unittest discover -s tests -v   # 31 unit tests
+python3 -m unittest discover -s tests -v   # 38 unit tests
 python3 -m compileall lvmon
 ./bin/lvmon serve --demo                   # dashboard with synthetic data
 ```

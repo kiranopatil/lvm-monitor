@@ -13,7 +13,7 @@ from pathlib import Path
 from . import __version__
 from .collect import collect_all
 from .config import Config, ConfigError, load_config
-from .engine import run_check, summarise_reports
+from .engine import CheckBusy, run_check, summarise_reports
 from .evaluate import evaluate_report
 from .messages import (
     format_event_message,
@@ -225,18 +225,23 @@ def _print_check_summary(result) -> None:
 def cmd_check(args) -> int:
     cfg = load_config(args.config)
     setup_logging(cfg, args.verbose, args.quiet)
-    result = run_check(
-        cfg,
-        args.hosts.split(",") if args.hosts else None,
-        notify=not args.no_notify,
-        logger=LOGGER,
-    )
+    try:
+        result = run_check(
+            cfg,
+            args.hosts.split(",") if args.hosts else None,
+            notify=not args.no_notify,
+            logger=LOGGER,
+        )
+    except CheckBusy as exc:
+        print(f"lvmon: check skipped: {exc}", file=sys.stderr)
+        return 3
     if args.json:
         print(
             json.dumps(
                 {
                     "exit_code": result.exit_code,
                     "duration_seconds": result.duration_seconds,
+                    "metrics": result.metrics,
                     "events": result.events,
                     "hosts": result.reports,
                     "summary": summarise_reports(result.reports),
@@ -265,6 +270,25 @@ def _print_state(state: dict, history_limit: int = 10) -> None:
     if moment:
         age = fmt_age((utcnow() - moment).total_seconds())
     print(f"Last check: {last_check} ({age})")
+    metrics = state.get("metrics") or {}
+    if metrics:
+        parts = []
+        for key, label in (
+            ("state_load_seconds", "load"),
+            ("collect_seconds", "collect"),
+            ("evaluate_seconds", "evaluate"),
+            ("state_apply_seconds", "apply"),
+            ("notify_seconds", "notify"),
+            ("save_seconds", "save"),
+        ):
+            value = metrics.get(key)
+            if value is not None:
+                parts.append(f"{label} {float(value):.2f}s")
+        total = metrics.get("total_seconds")
+        if total is not None:
+            parts.append(f"total {float(total):.2f}s")
+        if parts:
+            print("Metrics: " + ", ".join(parts))
     reports = list((state.get("hosts") or {}).values())
     rows = []
     for report in reports:

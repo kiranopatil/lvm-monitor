@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import copy
 import json
 import os
 from pathlib import Path
@@ -162,7 +161,7 @@ def apply_reports(
 
     if not full_scan:
         for name, entry in previous_hosts.items():
-            new_hosts[name] = copy.deepcopy(entry)
+            new_hosts[name] = entry
 
     events: list[dict] = []
 
@@ -175,7 +174,7 @@ def apply_reports(
         if host_event:
             events.append(host_event)
 
-        entry = copy.deepcopy(report)
+        entry = dict(report)
         entry["alerted_status"] = alerted_status
         entry["last_alert_at"] = last_alert_at
 
@@ -183,7 +182,7 @@ def apply_reports(
             # Keep the last known volumes visible in the dashboard, but do not
             # treat them as missing or send duplicate volume alerts.
             old_volumes = (previous_host or {}).get("volumes") or {}
-            preserved = copy.deepcopy(old_volumes)
+            preserved = {key: dict(volume) for key, volume in old_volumes.items()}
             for volume in preserved.values():
                 volume["stale"] = True
             entry["volumes"] = preserved
@@ -194,7 +193,7 @@ def apply_reports(
         current_volumes: dict[str, dict] = {}
 
         for key, volume in (report.get("volumes") or {}).items():
-            volume = copy.deepcopy(volume)
+            volume = dict(volume)
             previous_volume = previous_volumes.get(key) or {}
             previous_alert_status = previous_volume.get("alerted_status", "ok")
             previous_last_alert = previous_volume.get("last_alert_at")
@@ -264,7 +263,7 @@ def apply_reports(
                 was_missing = bool(previous_volume.get("missing")) or previous_volume.get(
                     "status"
                 ) == "missing"
-                missing = copy.deepcopy(previous_volume)
+                missing = dict(previous_volume)
                 missing["status"] = "missing"
                 missing["missing"] = True
                 missing["stale"] = True

@@ -283,7 +283,8 @@
 (function () {
   "use strict";
 
-  const REFRESH_MS = 30000;
+  let refreshMs = 30000;
+  let refreshTimer = null;
   let meta = {};
   let loading = false;
 
@@ -548,7 +549,8 @@
     const container = $("history");
     container.replaceChildren();
     const history = (state.history || []).slice().sort(function (a, b) { return (b.epoch || 0) - (a.epoch || 0); });
-    $("history-count").textContent = history.length ? history.length + " events" : "";
+    const total = meta.history_total !== undefined ? meta.history_total : history.length;
+    $("history-count").textContent = total ? (history.length < total ? history.length + " of " + total + " events" : total + " events") : "";
     if (!history.length) {
       const empty = el("div", "empty");
       empty.style.border = "none";
@@ -594,7 +596,16 @@
 
     $("thresholds").textContent = "warn " + (meta.warning || 80) + "% · crit " + (meta.critical || 90) + "%";
     $("footer-left").textContent = "LVM Watch · checks LVM thin pools, snapshots and mounted filesystems";
-    $("footer-right").textContent = state.generated_at ? "state generated " + fullTime(state.generated_at) : "";
+    const metrics = state.metrics || {};
+    const bits = [];
+    if (state.generated_at) bits.push("state generated " + fullTime(state.generated_at));
+    const seconds = state.duration_seconds !== undefined && state.duration_seconds !== null
+      ? state.duration_seconds
+      : metrics.total_seconds;
+    if (seconds !== undefined && seconds !== null) {
+      bits.push("last check " + Number(seconds).toFixed(2) + "s");
+    }
+    $("footer-right").textContent = bits.join(" · ");
     document.title = demo ? "LVM Watch (demo)" : "LVM Watch";
   }
 
@@ -633,6 +644,13 @@
       if (!response.ok) throw new Error("HTTP " + response.status);
       const payload = await response.json();
       meta = payload.meta || {};
+      if (meta.refresh_seconds) {
+        const next = Math.max(5, Number(meta.refresh_seconds)) * 1000;
+        if (next !== refreshMs) {
+          refreshMs = next;
+          scheduleRefresh();
+        }
+      }
       render(payload.state || {});
     } catch (err) {
       if (showErrors) toast("Could not load state: " + err.message, true);
@@ -642,6 +660,41 @@
     }
   }
 
+  function scheduleRefresh() {
+    clearTimeout(refreshTimer);
+    refreshTimer = setTimeout(async function () {
+      await loadState(false);
+      scheduleRefresh();
+    }, refreshMs);
+  }
+
+  function sleep(ms) {
+    return new Promise(function (resolve) { setTimeout(resolve, ms); });
+  }
+
+  async function waitForCheck() {
+    for (let attempt = 0; attempt < 180; attempt++) {
+      await sleep(1000);
+      let payload = null;
+      try {
+        const response = await fetch("api/check", { cache: "no-store" });
+        if (!response.ok) continue;
+        payload = await response.json();
+      } catch (err) {
+        continue;
+      }
+      const check = payload && payload.check;
+      if (check && !check.running) {
+        if (check.error) toast(check.error, true);
+        else if (check.events) toast("Check complete · " + check.events + " alert event(s).");
+        else toast("Check complete · everything looks good.");
+        await loadState(false);
+        return;
+      }
+    }
+    toast("Check is still running; refresh to see the result.", true);
+  }
+
   async function runCheck() {
     setBusy(true);
     try {
@@ -649,6 +702,11 @@
       const payload = await response.json().catch(function () { return {}; });
       if (response.status === 409) {
         toast("A check is already running.", true);
+      } else if (response.status === 429) {
+        toast(payload.error || "Check rate limited; try again shortly.", true);
+      } else if (response.status === 202) {
+        toast("Check started in the background…");
+        await waitForCheck();
       } else if (!response.ok) {
         toast(payload.error || ("Check failed: HTTP " + response.status), true);
       } else {
@@ -676,13 +734,14 @@
   if (boot && typeof boot === "object" && boot.state) {
     try {
       meta = boot.meta || {};
+      if (meta.refresh_seconds) refreshMs = Math.max(5, Number(meta.refresh_seconds)) * 1000;
       render(boot.state);
     } catch (error) {
       showFatal(error);
     }
   }
   loadState(true);
-  setInterval(function () { loadState(false); }, REFRESH_MS);
+  scheduleRefresh();
 })();
 </script>
 </body>

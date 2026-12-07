@@ -2,9 +2,20 @@
 
 from __future__ import annotations
 
+import contextlib
 import datetime as _dt
 import os
 import re
+import time
+
+try:  # POSIX only; the rest of lvmon already targets Linux.
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX fallback
+    fcntl = None
+
+
+class LockTimeout(Exception):
+    """Raised when a cross-process lock cannot be acquired in time."""
 
 _SIZE_RE = re.compile(r"^\s*([0-9]+(?:\.[0-9]+)?)\s*([bBkKmMgGtTpPeE]?)\s*$")
 
@@ -112,3 +123,45 @@ def atomic_write(path, text: str, mode: int | None = None) -> None:
     if mode is not None:
         os.chmod(tmp, mode)
     os.replace(tmp, path)
+
+
+@contextlib.contextmanager
+def file_lock(path, *, timeout: float | None = 10.0):
+    """Hold an exclusive advisory lock next to ``path``.
+
+    ``timeout=None`` waits forever, ``0`` fails immediately, and a positive
+    value waits up to that many seconds. The lock is released when the context
+    exits, including on exceptions.
+    """
+    lock_path = f"{os.fspath(path)}.lock"
+    directory = os.path.dirname(os.path.abspath(lock_path))
+    os.makedirs(directory, exist_ok=True)
+    handle = open(lock_path, "a+b")
+    try:
+        os.chmod(lock_path, 0o600)
+    except OSError:  # pragma: no cover - best effort on odd filesystems
+        pass
+    try:
+        if fcntl is None:  # pragma: no cover - non-POSIX fallback
+            yield
+            return
+        if timeout is None:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        else:
+            deadline = time.monotonic() + max(0.0, timeout)
+            while True:
+                try:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError as exc:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise LockTimeout(f"timed out waiting for {lock_path}") from exc
+                    time.sleep(min(0.05, remaining))
+        yield
+    finally:
+        try:
+            if fcntl is not None:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        finally:
+            handle.close()

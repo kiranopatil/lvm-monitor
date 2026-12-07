@@ -5,8 +5,10 @@ from __future__ import annotations
 import json
 import smtplib
 import ssl
+import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from email.message import EmailMessage
 
 from .config import Config
@@ -127,28 +129,78 @@ def _send_webhook(event: dict, cfg: Config) -> tuple[bool, str]:
         return False, f"failed: {exc}"
 
 
+def _send_email_with_retries(events: list[dict], cfg: Config) -> str:
+    attempts = cfg.email.retries + 1
+    delay = cfg.email.retry_backoff
+    last = "failed: not attempted"
+    for attempt in range(attempts):
+        last = _send_email(events, cfg)
+        if last == "sent":
+            return last
+        if attempt + 1 < attempts and delay > 0:
+            time.sleep(delay)
+            delay *= 2
+    return last
+
+
+def _send_webhook_with_retries(event: dict, cfg: Config) -> tuple[bool, str]:
+    attempts = cfg.webhook.retries + 1
+    delay = cfg.webhook.retry_backoff
+    last: tuple[bool, str] = (False, "failed: not attempted")
+    for attempt in range(attempts):
+        last = _send_webhook(event, cfg)
+        if last[0]:
+            return last
+        if attempt + 1 < attempts and delay > 0:
+            time.sleep(delay)
+            delay *= 2
+    return last
+
+
 def deliver_events(events: list[dict], cfg: Config, logger=None) -> dict:
-    """Deliver events to every enabled channel and record the outcome."""
+    """Deliver events to every enabled channel in parallel.
+
+    Email is one message for the whole batch; webhooks are one request per
+    event. A bounded worker pool keeps slow SMTP/webhook endpoints from
+    blocking the collection pipeline while still limiting concurrency.
+    """
     result = {"email": "disabled", "webhook": "disabled"}
     if not events:
         return result
 
-    if cfg.email.enabled:
-        result["email"] = _send_email(events, cfg)
-        if logger and result["email"] != "sent":
-            logger.error("email delivery %s", result["email"])
-
     for event in events:
-        delivery = {"email": result["email"]}
+        event["delivery"] = {
+            "email": "disabled" if not cfg.email.enabled else "pending",
+            "webhook": "disabled" if not cfg.webhook.enabled else "pending",
+        }
+
+    with ThreadPoolExecutor(max_workers=max(1, cfg.notify_workers)) as pool:
+        email_future = (
+            pool.submit(_send_email_with_retries, events, cfg)
+            if cfg.email.enabled
+            else None
+        )
+        webhook_futures = {}
         if cfg.webhook.enabled:
-            ok, status = _send_webhook(event, cfg)
-            delivery["webhook"] = status
+            for event in events:
+                future = pool.submit(_send_webhook_with_retries, event, cfg)
+                webhook_futures[future] = event
+
+        if email_future is not None:
+            result["email"] = email_future.result()
+            for event in events:
+                event["delivery"]["email"] = result["email"]
+            if logger and result["email"] != "sent":
+                logger.error("email delivery %s", result["email"])
+
+        for future, event in webhook_futures.items():
+            ok, status = future.result()
+            event["delivery"]["webhook"] = status
             result["webhook"] = status
             if logger and not ok:
-                logger.error("webhook delivery %s for %s", status, format_event_title(event))
-        else:
-            delivery["webhook"] = "disabled"
-        event["delivery"] = delivery
+                logger.error(
+                    "webhook delivery %s for %s", status, format_event_title(event)
+                )
 
     return result
 

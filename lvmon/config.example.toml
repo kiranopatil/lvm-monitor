@@ -39,10 +39,21 @@ command_timeout = 30
 connect_timeout = 10
 history_size = 200
 
+# Wait this long for another check to finish before giving up. The state file
+# is protected by a cross-process lock so timer, dashboard and manual checks
+# cannot overwrite each other. 0 fails immediately.
+lock_timeout = 10
+
+# Parallel email/webhook deliveries per check.
+notify_workers = 4
+
 [ssh]
 # Extra arguments appended to every ssh command, for example:
 # extra_options = ["-i", "/home/admin/.ssh/id_ed25519"]
 extra_options = []
+# Reuse SSH connections between checks. Useful for frequent fleet checks.
+multiplex = false
+control_persist = 60
 
 # Per-volume threshold overrides. Use "vg/lv" or "host/vg/lv".
 # [overrides."vg0/root"]
@@ -62,6 +73,9 @@ username = "lvmon@example.com"
 password_env = "LVMON_SMTP_PASSWORD"
 # password = "only-if-you-must"
 timeout = 15
+# Retry transient SMTP failures with exponential backoff.
+retries = 1
+retry_backoff = 1.0
 
 [webhook]
 enabled = false
@@ -69,6 +83,9 @@ url = "https://ntfy.sh/your-topic"
 # generic | slack | discord | ntfy
 format = "generic"
 timeout = 10
+# Retry transient webhook failures with exponential backoff.
+retries = 2
+retry_backoff = 0.5
 
 [webhook.headers]
 # Authorization = "Bearer your-token"
@@ -79,3 +96,7 @@ port = 8787
 # Run an internal check every N seconds while the dashboard is up.
 # 0 means rely on the systemd timer / manual checks.
 interval = 0
+# Browser refresh interval, independent from collection.
+refresh_seconds = 30
+# Minimum seconds between manual dashboard checks. 0 disables the limit.
+min_check_interval = 10

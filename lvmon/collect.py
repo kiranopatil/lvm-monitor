@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
+import tempfile
 import time
 
 from .config import Config, Host
@@ -638,8 +640,21 @@ def _ssh_argv(host: Host, cfg: Config) -> list[str]:
         f"ConnectTimeout={cfg.connect_timeout}",
         "-o",
         "StrictHostKeyChecking=accept-new",
-        *cfg.ssh_extra_options,
     ]
+    if cfg.ssh_multiplex:
+        control_dir = os.path.join(tempfile.gettempdir(), f"lvmon-ssh-{os.getuid()}")
+        os.makedirs(control_dir, mode=0o700, exist_ok=True)
+        argv.extend(
+            [
+                "-o",
+                "ControlMaster=auto",
+                "-o",
+                f"ControlPath={control_dir}/%C",
+                "-o",
+                f"ControlPersist={cfg.ssh_control_persist}s",
+            ]
+        )
+    argv.extend(cfg.ssh_extra_options)
     target = host.target
     match = re.fullmatch(r"([^:\[\]]+):(\d+)", target)
     if match:

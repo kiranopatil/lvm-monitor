@@ -11,6 +11,11 @@ from .evaluate import evaluate_report
 from .messages import format_event_title
 from .notify import deliver_events
 from .state import StateError, apply_reports, load_state, new_state, quarantine_state, save_state
+from .util import LockTimeout, file_lock
+
+
+class CheckBusy(Exception):
+    """Another process is already running a check."""
 
 
 @dataclass
@@ -22,6 +27,7 @@ class CheckResult:
     duration_seconds: float
     state_error: str | None = None
     delivery: dict = field(default_factory=dict)
+    metrics: dict = field(default_factory=dict)
 
 
 def exit_code_for(reports: list[dict]) -> int:
@@ -40,10 +46,37 @@ def run_check(
     *,
     notify: bool = True,
     logger=None,
+    lock_timeout: float | None = None,
+) -> CheckResult:
+    """Run a check while holding the cross-process state lock.
+
+    The lock covers the whole read/collect/evaluate/notify/write cycle so a
+    systemd timer, the dashboard scheduler and a manual check cannot race and
+    overwrite each other's state. ``lock_timeout=0`` fails immediately when
+    another check is already running.
+    """
+    timeout = cfg.lock_timeout if lock_timeout is None else lock_timeout
+    try:
+        with file_lock(cfg.state_file, timeout=timeout):
+            return _run_check_locked(
+                cfg, host_names, notify=notify, logger=logger
+            )
+    except LockTimeout as exc:
+        raise CheckBusy(str(exc)) from exc
+
+
+def _run_check_locked(
+    cfg: Config,
+    host_names: list[str] | None,
+    *,
+    notify: bool,
+    logger,
 ) -> CheckResult:
     started = time.monotonic()
     state_error = None
+    metrics: dict[str, float | int] = {}
 
+    load_started = time.monotonic()
     try:
         state = load_state(cfg.state_file)
     except StateError as exc:
@@ -54,12 +87,20 @@ def run_check(
         if backup and logger:
             logger.error("previous state moved to %s", backup)
         state = new_state()
+    metrics["state_load_seconds"] = round(time.monotonic() - load_started, 3)
 
+    collect_started = time.monotonic()
     reports = collect_all(cfg, host_names)
+    metrics["collect_seconds"] = round(time.monotonic() - collect_started, 3)
+
+    evaluate_started = time.monotonic()
     for report in reports:
         evaluate_report(report, cfg)
+    metrics["evaluate_seconds"] = round(time.monotonic() - evaluate_started, 3)
 
+    apply_started = time.monotonic()
     events = apply_reports(state, reports, cfg, full_scan=not host_names)
+    metrics["state_apply_seconds"] = round(time.monotonic() - apply_started, 3)
 
     if logger:
         for report in reports:
@@ -85,14 +126,37 @@ def run_check(
         )
 
     delivery = {}
+    notify_started = time.monotonic()
     if events and notify:
         delivery = deliver_events(events, cfg, logger=logger)
+    metrics["notify_seconds"] = round(time.monotonic() - notify_started, 3)
 
     history = list(state.get("history") or [])
     history.extend(events)
     state["history"] = history[-cfg.history_size :]
     state["duration_seconds"] = round(time.monotonic() - started, 2)
+    metrics["events"] = len(events)
+    metrics["hosts"] = len(reports)
+    metrics["volumes"] = sum(len(report.get("volumes") or {}) for report in reports)
+    metrics["total_seconds"] = round(time.monotonic() - started, 3)
+    state["metrics"] = metrics
+
+    save_started = time.monotonic()
     save_state(cfg.state_file, state)
+    metrics["save_seconds"] = round(time.monotonic() - save_started, 3)
+    metrics["total_seconds"] = round(time.monotonic() - started, 3)
+    state["metrics"] = metrics
+    if logger:
+        logger.info(
+            "check metrics: collect=%.3fs evaluate=%.3fs apply=%.3fs "
+            "notify=%.3fs save=%.3fs total=%.3fs",
+            metrics["collect_seconds"],
+            metrics["evaluate_seconds"],
+            metrics["state_apply_seconds"],
+            metrics["notify_seconds"],
+            metrics["save_seconds"],
+            metrics["total_seconds"],
+        )
 
     exit_code = 0
     for report in reports:
@@ -112,6 +176,7 @@ def run_check(
         duration_seconds=round(time.monotonic() - started, 2),
         state_error=state_error,
         delivery=delivery,
+        metrics=metrics,
     )
 
 

@@ -2,14 +2,20 @@
 
 from __future__ import annotations
 
+import gzip
+import http.client
 import json
 import tempfile
+import threading
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 from lvmon.collect import (
     _dm_path,
+    _ssh_argv,
     build_script,
     parse_df,
     parse_findmnt,
@@ -18,11 +24,13 @@ from lvmon.collect import (
 )
 from lvmon.config import Config, ConfigError, Host, load_config, load_inventory
 from lvmon.demo import demo_state
+from lvmon.engine import CheckBusy, CheckResult, run_check
 from lvmon.evaluate import evaluate_volume
 from lvmon.messages import format_event_message, format_event_title, format_subject
-from lvmon.notify import _webhook_payload
-from lvmon.state import apply_reports
-from lvmon.util import parse_bytes, parse_iso
+from lvmon.notify import _webhook_payload, deliver_events
+from lvmon.state import apply_reports, save_state
+from lvmon.util import LockTimeout, file_lock, parse_bytes, parse_iso
+from lvmon.web import DashboardServer
 
 
 def make_config(**overrides) -> Config:
@@ -692,6 +700,176 @@ class DemoTests(unittest.TestCase):
         self.assertIn("ok", statuses)
         epochs = [event["epoch"] for event in state["history"]]
         self.assertEqual(epochs, sorted(epochs, reverse=True))
+
+
+class PerformanceTests(unittest.TestCase):
+    def test_file_lock_times_out(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "state.json"
+            with file_lock(path, timeout=0):
+                with self.assertRaises(LockTimeout):
+                    with file_lock(path, timeout=0):
+                        pass
+
+    def test_run_check_reports_busy(self):
+        cfg = make_config(lock_timeout=0)
+        with file_lock(cfg.state_file, timeout=0):
+            with self.assertRaises(CheckBusy):
+                run_check(cfg, notify=False, lock_timeout=0)
+
+    def test_new_config_fields(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.toml"
+            path.write_text(
+                """
+[monitor]
+include_local = false
+lock_timeout = 2.5
+notify_workers = 3
+history_size = 25
+
+[ssh]
+multiplex = true
+control_persist = 90
+
+[email]
+enabled = false
+retries = 4
+retry_backoff = 0.25
+
+[webhook]
+enabled = false
+retries = 5
+retry_backoff = 0.5
+
+[web]
+refresh_seconds = 12
+min_check_interval = 7
+""",
+                encoding="utf-8",
+            )
+            cfg = load_config(path)
+            self.assertEqual(cfg.lock_timeout, 2.5)
+            self.assertEqual(cfg.notify_workers, 3)
+            self.assertEqual(cfg.history_size, 25)
+            self.assertTrue(cfg.ssh_multiplex)
+            self.assertEqual(cfg.ssh_control_persist, 90)
+            self.assertEqual(cfg.email.retries, 4)
+            self.assertEqual(cfg.email.retry_backoff, 0.25)
+            self.assertEqual(cfg.webhook.retries, 5)
+            self.assertEqual(cfg.web_refresh_seconds, 12)
+            self.assertEqual(cfg.web_min_check_interval, 7)
+
+    def test_ssh_multiplex_options(self):
+        cfg = make_config(ssh_multiplex=True, ssh_control_persist=120)
+        argv = _ssh_argv(Host("nas", "admin@nas"), cfg)
+        joined = " ".join(argv)
+        self.assertIn("ControlMaster=auto", argv)
+        self.assertIn("ControlPersist=120s", argv)
+        self.assertIn("ControlPath=", joined)
+        self.assertEqual(argv[-3:], ["admin@nas", "sh", "-s"])
+
+    def test_webhook_retries_then_succeeds(self):
+        cfg = make_config()
+        cfg.webhook.enabled = True
+        cfg.webhook.url = "http://example.invalid/hook"
+        cfg.webhook.retries = 1
+        cfg.webhook.retry_backoff = 0
+        event = {
+            "time": "2026-01-01T12:00:00Z",
+            "host": "nas",
+            "volume": "vg0/data",
+            "type": "alert",
+            "severity": "warning",
+            "previous": "ok",
+            "summary": "test",
+            "details": {"percent": 85.0},
+        }
+        with mock.patch(
+            "lvmon.notify._send_webhook",
+            side_effect=[(False, "failed: HTTP 500"), (True, "sent (200)")],
+        ) as sender:
+            result = deliver_events([event], cfg)
+        self.assertEqual(sender.call_count, 2)
+        self.assertEqual(result["webhook"], "sent (200)")
+        self.assertEqual(event["delivery"]["webhook"], "sent (200)")
+
+    def test_state_api_limits_history_and_gzips(self):
+        cfg = make_config(history_size=10, web_min_check_interval=0)
+        history = [
+            {
+                "time": f"2026-01-01T12:0{index}:00Z",
+                "epoch": index,
+                "host": "nas",
+                "volume": "vg0/data",
+                "type": "alert",
+                "severity": "warning",
+                "summary": f"event {index}",
+            }
+            for index in range(4)
+        ]
+        save_state(
+            cfg.state_file,
+            {
+                "version": 1,
+                "generated_at": "2026-01-01T12:05:00Z",
+                "last_check": "2026-01-01T12:05:00Z",
+                "hosts": {"nas": {"name": "nas", "note": "x" * 2000}},
+                "history": history,
+            },
+        )
+        server = DashboardServer(("127.0.0.1", 0), cfg)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            host, port = server.server_address[:2]
+            connection = http.client.HTTPConnection(host, port, timeout=5)
+            connection.request(
+                "GET", "/api/state?limit=2", headers={"Accept-Encoding": "gzip"}
+            )
+            response = connection.getresponse()
+            body = response.read()
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.getheader("Content-Encoding"), "gzip")
+            payload = json.loads(gzip.decompress(body))
+            self.assertEqual(len(payload["state"]["history"]), 2)
+            self.assertEqual(payload["meta"]["history_total"], 4)
+            self.assertEqual(payload["state"]["history"][-1]["summary"], "event 3")
+
+            connection.request("GET", "/api/history?limit=2&offset=1")
+            response = connection.getresponse()
+            payload = json.loads(response.read())
+            self.assertEqual(response.status, 200)
+            self.assertEqual([event["summary"] for event in payload["events"]], ["event 1", "event 2"])
+            self.assertTrue(payload["has_more"])
+            connection.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+
+    def test_background_check_and_rate_limit(self):
+        cfg = make_config(web_min_check_interval=60)
+        server = DashboardServer(("127.0.0.1", 0), cfg)
+        result = CheckResult(
+            state={},
+            reports=[],
+            events=[],
+            exit_code=0,
+            duration_seconds=0.01,
+        )
+        with mock.patch("lvmon.web.run_check", return_value=result):
+            status, _ = server.start_check(manual=True)
+            self.assertEqual(status, "started")
+            for _ in range(100):
+                if not server.check_snapshot()["running"]:
+                    break
+                time.sleep(0.01)
+            self.assertFalse(server.check_snapshot()["running"])
+            status, retry = server.start_check(manual=True)
+            self.assertEqual(status, "rate_limited")
+            self.assertGreater(retry, 0)
+        server.server_close()
 
 
 if __name__ == "__main__":

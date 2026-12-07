@@ -52,6 +52,8 @@ class EmailConfig:
     password: str = ""
     password_env: str = "LVMON_SMTP_PASSWORD"
     timeout: int = 15
+    retries: int = 1
+    retry_backoff: float = 1.0
 
     def resolved_password(self) -> str:
         if self.password_env:
@@ -68,6 +70,8 @@ class WebhookConfig:
     # generic | slack | discord | ntfy
     format: str = "generic"
     timeout: int = 10
+    retries: int = 2
+    retry_backoff: float = 0.5
     headers: dict[str, str] = field(default_factory=dict)
 
 
@@ -95,8 +99,12 @@ class Config:
     command_timeout: int = 30
     connect_timeout: int = 10
     history_size: int = 200
+    lock_timeout: float = 10.0
+    notify_workers: int = 4
 
     ssh_extra_options: list[str] = field(default_factory=list)
+    ssh_multiplex: bool = False
+    ssh_control_persist: int = 60
     hosts: list[Host] = field(default_factory=list)
     overrides: dict[str, Thresholds] = field(default_factory=dict)
 
@@ -106,6 +114,8 @@ class Config:
     web_host: str = "127.0.0.1"
     web_port: int = 8787
     web_interval: int = 0
+    web_refresh_seconds: int = 30
+    web_min_check_interval: int = 10
 
     def thresholds_for(self, host: str, vg: str, lv: str) -> Thresholds:
         if host and f"{host}/{vg}/{lv}" in self.overrides:
@@ -298,11 +308,27 @@ def load_config(
         command_timeout=max(1, _int(monitor.get("command_timeout"), 30, "monitor.command_timeout")),
         connect_timeout=max(1, _int(monitor.get("connect_timeout"), 10, "monitor.connect_timeout")),
         history_size=max(10, _int(monitor.get("history_size"), 200, "monitor.history_size")),
+        lock_timeout=max(
+            0.0, _num(monitor.get("lock_timeout"), 10.0, "monitor.lock_timeout")
+        ),
+        notify_workers=max(
+            1, _int(monitor.get("notify_workers"), 4, "monitor.notify_workers")
+        ),
         ssh_extra_options=_string_list(ssh.get("extra_options")),
+        ssh_multiplex=_bool(ssh.get("multiplex"), False),
+        ssh_control_persist=max(
+            0, _int(ssh.get("control_persist"), 60, "ssh.control_persist")
+        ),
         overrides=_load_overrides(_table(data, "overrides"), warning, critical),
         web_host=str(web.get("host", "127.0.0.1")),
         web_port=_int(web.get("port"), 8787, "web.port"),
         web_interval=max(0, _int(web.get("interval"), 0, "web.interval")),
+        web_refresh_seconds=max(
+            1, _int(web.get("refresh_seconds"), 30, "web.refresh_seconds")
+        ),
+        web_min_check_interval=max(
+            0, _int(web.get("min_check_interval"), 10, "web.min_check_interval")
+        ),
     )
 
     cfg.email = EmailConfig(
@@ -317,6 +343,10 @@ def load_config(
         password=str(email.get("password", "")),
         password_env=str(email.get("password_env", "LVMON_SMTP_PASSWORD")),
         timeout=max(1, _int(email.get("timeout"), 15, "email.timeout")),
+        retries=max(0, _int(email.get("retries"), 1, "email.retries")),
+        retry_backoff=max(
+            0.0, _num(email.get("retry_backoff"), 1.0, "email.retry_backoff")
+        ),
     )
 
     headers = webhook.get("headers", {})
@@ -325,6 +355,10 @@ def load_config(
         url=str(webhook.get("url", "")),
         format=str(webhook.get("format", "generic")).lower(),
         timeout=max(1, _int(webhook.get("timeout"), 10, "webhook.timeout")),
+        retries=max(0, _int(webhook.get("retries"), 2, "webhook.retries")),
+        retry_backoff=max(
+            0.0, _num(webhook.get("retry_backoff"), 0.5, "webhook.retry_backoff")
+        ),
         headers={str(k): str(v) for k, v in headers.items()} if isinstance(headers, dict) else {},
     )
     if cfg.webhook.enabled and not cfg.webhook.url:
